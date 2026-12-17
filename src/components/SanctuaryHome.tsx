@@ -5,7 +5,6 @@ import {
   Clock,
   Flame,
   Play,
-  Sparkles,
   Timer,
   X,
 } from 'lucide-react';
@@ -34,9 +33,6 @@ export const SanctuaryHome: React.FC = () => {
     toggleHabitLog,
     updateTask,
     updateSettings,
-    loadDemoIntoDb,
-    clearDemoFromDb,
-    hasDemoData,
   } = useNocturne();
 
   const today = todayISO();
@@ -134,13 +130,13 @@ export const SanctuaryHome: React.FC = () => {
           <div style={{ flex: 1, minWidth: 240 }}>
             <div className="nocturne-label text-gold">Welcome to Your Sanctuary</div>
             <p style={{ margin: '4px 0 0', color: 'var(--text-ivory)', fontSize: '0.93rem' }}>
-              Begin cleanly with your first focus session, or load sample Demo Chronicle records to
-              explore how timelines and insights come alive.
+              Your slate is clean. Start a focus session, add a task, or log an entry in The Chronicle
+              to begin building your personal records.
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <button className="btn-gold" onClick={loadDemoIntoDb}>
-              <Sparkles size={15} /> Load Demo Chronicle
+            <button className="btn-gold" onClick={() => setNav('focus')}>
+              <Play size={14} fill="#090809" /> Start First Session
             </button>
             <button
               className="btn-ghost"
@@ -150,30 +146,6 @@ export const SanctuaryHome: React.FC = () => {
               <X size={15} /> Dismiss
             </button>
           </div>
-        </div>
-      )}
-
-      {hasDemoData && (
-        <div
-          className="gothic-card"
-          style={{
-            marginBottom: 18,
-            padding: '10px 16px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 10,
-            borderColor: 'rgba(185, 154, 105, 0.35)',
-          }}
-        >
-          <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-            Sample <strong className="text-gold">Demo</strong> records are active alongside your own
-            entries.
-          </span>
-          <button className="btn-ghost" style={{ padding: '4px 10px', fontSize: '0.78rem' }} onClick={clearDemoFromDb}>
-            Clear Demo Data
-          </button>
         </div>
       )}
 

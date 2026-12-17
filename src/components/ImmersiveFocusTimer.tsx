@@ -1100,7 +1100,7 @@ export const ImmersiveFocusTimer: React.FC = () => {
                 >
                   <div>
                     <div style={{ fontSize: '0.96rem' }}>
-                      <strong>{s.name}</strong> {s.isDemo && <span className="nocturne-pill">Demo</span>}
+                      <strong>{s.name}</strong>
                     </div>
                     <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                       {new Date(s.startTime).toLocaleString()} · Quality {s.focusQuality}% ·{' '}

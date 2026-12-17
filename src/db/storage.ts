@@ -3,12 +3,27 @@ import {
   NocturneDatabase,
   UserSettings,
 } from '../types/nocturne';
-import { dateOffsetISO, todayISO, uid } from '../utils/time';
 
 const DB_NAME = 'nocturne_sanctuary_db';
 const DB_VERSION = 1;
 const STORE_KEYS: (keyof NocturneDatabase)[] = [
   'settings',
+  'sessions',
+  'activities',
+  'tasks',
+  'habits',
+  'habitLogs',
+  'moods',
+  'journals',
+  'health',
+  'learning',
+  'digitalLife',
+  'finances',
+  'growth',
+  'alarms',
+];
+
+const ARRAY_KEYS: Exclude<keyof NocturneDatabase, 'settings'>[] = [
   'sessions',
   'activities',
   'tasks',
@@ -63,7 +78,11 @@ export const DEFAULT_SETTINGS: UserSettings = {
 
 export function createEmptyDatabase(): NocturneDatabase {
   return {
-    settings: { ...DEFAULT_SETTINGS },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      modules: { ...DEFAULT_SETTINGS.modules },
+      customCategories: [],
+    },
     sessions: [],
     activities: [],
     tasks: [],
@@ -99,6 +118,65 @@ export function createEmptyDatabase(): NocturneDatabase {
   };
 }
 
+/** Strips any legacy demo records that may have been persisted previously. */
+function stripLegacyDemoRecords(db: NocturneDatabase): { clean: NocturneDatabase; changed: boolean } {
+  let changed = false;
+  const demoHabitIds = new Set<string>();
+  const cleanArray = <T extends object>(arr: T[]): T[] => {
+    if (!Array.isArray(arr)) return [];
+    const filtered: T[] = [];
+    for (const item of arr) {
+      if (item && typeof item === 'object' && (item as { isDemo?: boolean }).isDemo) {
+        changed = true;
+        if (typeof (item as { id?: unknown }).id === 'string') {
+          demoHabitIds.add((item as { id: string }).id);
+        }
+        continue;
+      }
+      if (item && typeof item === 'object') {
+        filtered.push(item);
+      }
+    }
+    return filtered;
+  };
+
+  const habits = cleanArray(db.habits);
+  const rawHabitLogs = Array.isArray(db.habitLogs) ? db.habitLogs : [];
+  const habitLogs = rawHabitLogs.filter((l) => {
+    if (l && demoHabitIds.has(l.habitId)) {
+      changed = true;
+      return false;
+    }
+    return Boolean(l);
+  });
+
+  const clean: NocturneDatabase = {
+    settings: {
+      ...DEFAULT_SETTINGS,
+      ...(db.settings || {}),
+      modules: {
+        ...DEFAULT_SETTINGS.modules,
+        ...((db.settings && db.settings.modules) || {}),
+      },
+    },
+    sessions: cleanArray(db.sessions),
+    activities: cleanArray(db.activities),
+    tasks: cleanArray(db.tasks),
+    habits,
+    habitLogs,
+    moods: cleanArray(db.moods),
+    journals: cleanArray(db.journals),
+    health: cleanArray(db.health),
+    learning: cleanArray(db.learning),
+    digitalLife: cleanArray(db.digitalLife),
+    finances: cleanArray(db.finances),
+    growth: cleanArray(db.growth),
+    alarms: Array.isArray(db.alarms) ? db.alarms : createEmptyDatabase().alarms,
+  };
+
+  return { clean, changed };
+}
+
 function openIDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -123,7 +201,7 @@ export async function loadDatabase(): Promise<NocturneDatabase> {
   const empty = createEmptyDatabase();
   try {
     const db = await openIDB();
-    const result = { ...empty };
+    const result: NocturneDatabase = { ...empty };
     await Promise.all(
       STORE_KEYS.map(
         (key) =>
@@ -133,9 +211,16 @@ export async function loadDatabase(): Promise<NocturneDatabase> {
             const req = store.get('data');
             req.onsuccess = () => {
               if (req.result !== undefined) {
-                (result as Record<string, unknown>)[key] =
+                (result as unknown as Record<string, unknown>)[key] =
                   key === 'settings'
-                    ? { ...DEFAULT_SETTINGS, ...(req.result as Partial<UserSettings>) }
+                    ? {
+                        ...DEFAULT_SETTINGS,
+                        ...(req.result as Partial<UserSettings>),
+                        modules: {
+                          ...DEFAULT_SETTINGS.modules,
+                          ...((req.result as Partial<UserSettings>).modules || {}),
+                        },
+                      }
                     : req.result;
               }
               resolve();
@@ -145,17 +230,33 @@ export async function loadDatabase(): Promise<NocturneDatabase> {
       )
     );
     db.close();
-    return result;
+    const { clean, changed } = stripLegacyDemoRecords(result);
+    if (changed) {
+      await saveFullDatabase(clean);
+    }
+    return clean;
   } catch {
     try {
       const raw = localStorage.getItem(FALLBACK_DB_KEY);
       if (!raw) return empty;
       const parsed = JSON.parse(raw) as Partial<NocturneDatabase>;
-      return {
+      const merged: NocturneDatabase = {
         ...empty,
         ...parsed,
-        settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
+        settings: {
+          ...DEFAULT_SETTINGS,
+          ...(parsed.settings || {}),
+          modules: {
+            ...DEFAULT_SETTINGS.modules,
+            ...((parsed.settings && parsed.settings.modules) || {}),
+          },
+        },
       };
+      const { clean, changed } = stripLegacyDemoRecords(merged);
+      if (changed) {
+        localStorage.setItem(FALLBACK_DB_KEY, JSON.stringify(clean));
+      }
+      return clean;
     } catch {
       return empty;
     }
@@ -171,13 +272,13 @@ export async function saveDatabaseKey<K extends keyof NocturneDatabase>(
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(key, 'readwrite');
       const store = tx.objectStore(key);
-      const req = store.put(value, 'data');
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      store.put(value, 'data');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
     db.close();
   } catch {
-    // fallback to localStorage
     try {
       const raw = localStorage.getItem(FALLBACK_DB_KEY);
       const current = raw ? JSON.parse(raw) : {};
@@ -190,7 +291,25 @@ export async function saveDatabaseKey<K extends keyof NocturneDatabase>(
 }
 
 export async function saveFullDatabase(dbData: NocturneDatabase): Promise<void> {
-  await Promise.all(STORE_KEYS.map((key) => saveDatabaseKey(key, dbData[key])));
+  try {
+    const db = await openIDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_KEYS, 'readwrite');
+      for (const key of STORE_KEYS) {
+        tx.objectStore(key).put(dbData[key], 'data');
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    try {
+      localStorage.setItem(FALLBACK_DB_KEY, JSON.stringify(dbData));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
 }
 
 export async function wipeAllDatabaseData(): Promise<NocturneDatabase> {
@@ -198,6 +317,127 @@ export async function wipeAllDatabaseData(): Promise<NocturneDatabase> {
   await saveFullDatabase(empty);
   clearActiveTimer();
   return empty;
+}
+
+function mergeArrayById<T extends { id: string }>(existing: T[], incoming: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of existing) {
+    if (item && typeof item.id === 'string') map.set(item.id, item);
+  }
+  for (const item of incoming) {
+    if (item && typeof item.id === 'string') map.set(item.id, item);
+  }
+  return Array.from(map.values());
+}
+
+/** Validates, normalizes, and persists an exported JSON backup. */
+export async function importDatabaseJSON(
+  rawJson: string,
+  currentDb: NocturneDatabase,
+  mode: 'replace' | 'merge'
+): Promise<NocturneDatabase> {
+  const parsed = JSON.parse(rawJson) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Backup file must contain a valid Nocturne JSON object.');
+  }
+
+  const candidate = parsed as Partial<NocturneDatabase>;
+  const hasAnyKnownKey = STORE_KEYS.some((k) => k in candidate);
+  if (!hasAnyKnownKey) {
+    throw new Error('JSON file does not match Nocturne backup format.');
+  }
+
+  const empty = createEmptyDatabase();
+  const normalizedInput: NocturneDatabase = {
+    settings: {
+      ...empty.settings,
+      ...(candidate.settings && typeof candidate.settings === 'object' ? candidate.settings : {}),
+      modules: {
+        ...empty.settings.modules,
+        ...(candidate.settings?.modules && typeof candidate.settings.modules === 'object'
+          ? candidate.settings.modules
+          : {}),
+      },
+    },
+    sessions: Array.isArray(candidate.sessions) ? candidate.sessions : [],
+    activities: Array.isArray(candidate.activities) ? candidate.activities : [],
+    tasks: Array.isArray(candidate.tasks) ? candidate.tasks : [],
+    habits: Array.isArray(candidate.habits) ? candidate.habits : [],
+    habitLogs: Array.isArray(candidate.habitLogs) ? candidate.habitLogs : [],
+    moods: Array.isArray(candidate.moods) ? candidate.moods : [],
+    journals: Array.isArray(candidate.journals) ? candidate.journals : [],
+    health: Array.isArray(candidate.health) ? candidate.health : [],
+    learning: Array.isArray(candidate.learning) ? candidate.learning : [],
+    digitalLife: Array.isArray(candidate.digitalLife) ? candidate.digitalLife : [],
+    finances: Array.isArray(candidate.finances) ? candidate.finances : [],
+    growth: Array.isArray(candidate.growth) ? candidate.growth : [],
+    alarms: Array.isArray(candidate.alarms) ? candidate.alarms : empty.alarms,
+  };
+
+  const { clean: cleanIncoming } = stripLegacyDemoRecords(normalizedInput);
+
+  let nextDb: NocturneDatabase;
+  if (mode === 'replace') {
+    nextDb = cleanIncoming;
+  } else {
+    nextDb = {
+      settings: {
+        ...currentDb.settings,
+        ...(candidate.settings || {}),
+        modules: {
+          ...currentDb.settings.modules,
+          ...(candidate.settings?.modules || {}),
+        },
+      },
+      sessions: mergeArrayById(currentDb.sessions, cleanIncoming.sessions),
+      activities: mergeArrayById(currentDb.activities, cleanIncoming.activities),
+      tasks: mergeArrayById(currentDb.tasks, cleanIncoming.tasks),
+      habits: mergeArrayById(currentDb.habits, cleanIncoming.habits),
+      habitLogs: mergeArrayById(currentDb.habitLogs, cleanIncoming.habitLogs),
+      moods: mergeArrayById(currentDb.moods, cleanIncoming.moods),
+      journals: mergeArrayById(currentDb.journals, cleanIncoming.journals),
+      health: mergeArrayById(currentDb.health, cleanIncoming.health),
+      learning: mergeArrayById(currentDb.learning, cleanIncoming.learning),
+      digitalLife: mergeArrayById(currentDb.digitalLife, cleanIncoming.digitalLife),
+      finances: mergeArrayById(currentDb.finances, cleanIncoming.finances),
+      growth: mergeArrayById(currentDb.growth, cleanIncoming.growth),
+      alarms: mergeArrayById(currentDb.alarms, cleanIncoming.alarms),
+    };
+  }
+
+  for (const key of ARRAY_KEYS) {
+    if (!Array.isArray(nextDb[key])) {
+      nextDb[key] = [] as never;
+    }
+  }
+
+  await saveFullDatabase(nextDb);
+  return nextDb;
+}
+
+/** Hashes a diary passcode with SHA-256 via Web Crypto API. */
+export async function hashPasscode(pin: string): Promise<string> {
+  const trimmed = pin.trim();
+  if (!trimmed) return '';
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const encoded = new TextEncoder().encode(`nocturne_diary_v1:${trimmed}`);
+    const digest = await crypto.subtle.digest('SHA-256', encoded);
+    const hex = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return `sha256:${hex}`;
+  }
+  return trimmed;
+}
+
+/** Verifies a diary passcode against either a SHA-256 hash or legacy plaintext value. */
+export async function verifyPasscode(input: string, storedHash: string): Promise<boolean> {
+  if (!storedHash) return true;
+  if (storedHash.startsWith('sha256:')) {
+    const computed = await hashPasscode(input);
+    return computed === storedHash;
+  }
+  return input === storedHash;
 }
 
 export function saveActiveTimer(state: ActiveTimerState | null): void {
@@ -250,348 +490,4 @@ export function exportCSV(rows: Record<string, unknown>[]): string {
     headers.join(','),
     ...rows.map((r) => headers.map((h) => escape(r[h])).join(',')),
   ].join('\n');
-}
-
-export function buildDemoData(): Partial<NocturneDatabase> {
-  const today = todayISO();
-  const yesterday = dateOffsetISO(-1);
-  const twoDaysAgo = dateOffsetISO(-2);
-  const now = Date.now();
-
-  const h1 = uid('hab');
-  const h2 = uid('hab');
-  const h3 = uid('hab');
-
-  const demoSessions = [
-    {
-      id: uid('sess'),
-      name: 'Arcane Literature & Synthesis',
-      taskTitle: 'Annotate Thesis Chapter III',
-      mode: 'countdown' as const,
-      theme: 'velvet_sanctuary' as const,
-      startTime: now - 4 * 3600 * 1000,
-      expectedEndTime: now - 3 * 3600 * 1000,
-      actualEndTime: now - 3 * 3600 * 1000,
-      targetDurationMs: 3600 * 1000,
-      pausedTotalMs: 0,
-      totalFocusMs: 52 * 60 * 1000,
-      totalDistractedMs: 8 * 60 * 1000,
-      distractions: [
-        {
-          id: uid('dist'),
-          sessionId: 'demo',
-          startTime: now - 3.5 * 3600 * 1000,
-          endTime: now - 3.5 * 3600 * 1000 + 8 * 60 * 1000,
-          durationMs: 8 * 60 * 1000,
-          focusTimeBeforeMs: 30 * 60 * 1000,
-          category: 'Phone' as const,
-          notes: 'Checked incoming message',
-        },
-      ],
-      focusQuality: 87,
-      notes: 'Deep evening concentration by candlelight.',
-      completed: true,
-      isDemo: true,
-    },
-    {
-      id: uid('sess'),
-      name: 'Midnight Deep Work',
-      taskTitle: 'Refine Observatory Architecture',
-      mode: 'countdown' as const,
-      theme: 'antique_library' as const,
-      startTime: now - 28 * 3600 * 1000,
-      expectedEndTime: now - 26.5 * 3600 * 1000,
-      actualEndTime: now - 26.5 * 3600 * 1000,
-      targetDurationMs: 90 * 60 * 1000,
-      pausedTotalMs: 0,
-      totalFocusMs: 85 * 60 * 1000,
-      totalDistractedMs: 5 * 60 * 1000,
-      distractions: [
-        {
-          id: uid('dist'),
-          sessionId: 'demo2',
-          startTime: now - 27.3 * 3600 * 1000,
-          endTime: now - 27.3 * 3600 * 1000 + 5 * 60 * 1000,
-          durationMs: 5 * 60 * 1000,
-          focusTimeBeforeMs: 42 * 60 * 1000,
-          category: 'Daydreaming' as const,
-          notes: 'Drifted off briefly',
-        },
-      ],
-      focusQuality: 94,
-      notes: 'Unbroken flow after midnight.',
-      completed: true,
-      isDemo: true,
-    },
-  ];
-
-  const demoActivities = [
-    {
-      id: uid('act'),
-      date: today,
-      startTime: '07:30',
-      endTime: '08:15',
-      durationMinutes: 45,
-      category: 'Personal care',
-      subcategory: 'Morning Ritual',
-      notes: 'Skincare, espresso, and quiet reading.',
-      mood: 'Serene',
-      energyLevel: 7,
-      productivityRating: 8,
-      tags: ['ritual', 'morning'],
-      isDemo: true,
-    },
-    {
-      id: uid('act'),
-      date: today,
-      startTime: '09:00',
-      endTime: '11:30',
-      durationMinutes: 150,
-      category: 'Working',
-      subcategory: 'Deep Craft',
-      notes: 'Primary morning focus block.',
-      mood: 'Focused',
-      energyLevel: 8,
-      productivityRating: 9,
-      tags: ['deep-work'],
-      isDemo: true,
-    },
-    {
-      id: uid('act'),
-      date: today,
-      startTime: '12:30',
-      endTime: '13:15',
-      durationMinutes: 45,
-      category: 'Eating',
-      subcategory: 'Midday Meal',
-      notes: 'Slow lunch away from screens.',
-      mood: 'Calm',
-      energyLevel: 7,
-      productivityRating: 6,
-      tags: ['nourishment'],
-      isDemo: true,
-    },
-    {
-      id: uid('act'),
-      date: today,
-      startTime: '17:30',
-      endTime: '18:30',
-      durationMinutes: 60,
-      category: 'Reading',
-      subcategory: 'Philosophy',
-      notes: 'Read 34 pages in the study.',
-      mood: 'Contemplative',
-      energyLevel: 6,
-      productivityRating: 8,
-      tags: ['library'],
-      isDemo: true,
-    },
-  ];
-
-  const demoTasks = [
-    {
-      id: uid('task'),
-      title: 'Annotate Thesis Chapter III',
-      scope: 'daily' as const,
-      priority: 'high' as const,
-      deadline: today,
-      category: 'Studying',
-      estimatedMinutes: 60,
-      actualMinutes: 52,
-      completed: true,
-      completedAt: today,
-      recurring: 'none' as const,
-      subtasks: [
-        { id: uid('sub'), title: 'Highlight primary citations', completed: true },
-        { id: uid('sub'), title: 'Draft margin commentary', completed: true },
-      ],
-      notes: 'Link directly to evening focus session.',
-      reminderTime: '19:00',
-      createdAt: yesterday,
-      isDemo: true,
-    },
-    {
-      id: uid('task'),
-      title: 'Curate Weekly Reading List',
-      scope: 'weekly' as const,
-      priority: 'medium' as const,
-      deadline: dateOffsetISO(3),
-      category: 'Reading',
-      estimatedMinutes: 45,
-      actualMinutes: 0,
-      completed: false,
-      completedAt: null,
-      recurring: 'weekly' as const,
-      subtasks: [
-        { id: uid('sub'), title: 'Select two essays', completed: false },
-      ],
-      notes: 'Keep evenings analog after 10 PM.',
-      reminderTime: '20:00',
-      createdAt: twoDaysAgo,
-      isDemo: true,
-    },
-  ];
-
-  const demoHabits = [
-    { id: h1, name: 'Candlelit Evening Reading', frequency: 'daily' as const, category: 'Reading', targetCount: 1, reminderTime: '21:30', createdAt: twoDaysAgo, isDemo: true },
-    { id: h2, name: 'Nocturnal Skincare Ritual', frequency: 'daily' as const, category: 'Skincare', targetCount: 1, reminderTime: '22:30', createdAt: twoDaysAgo, isDemo: true },
-    { id: h3, name: '2L Still Water', frequency: 'daily' as const, category: 'Health', targetCount: 1, reminderTime: '16:00', createdAt: twoDaysAgo, isDemo: true },
-  ];
-
-  const demoHabitLogs = [
-    { id: uid('hl'), habitId: h1, date: today, completed: true, count: 1 },
-    { id: uid('hl'), habitId: h1, date: yesterday, completed: true, count: 1 },
-    { id: uid('hl'), habitId: h1, date: twoDaysAgo, completed: true, count: 1 },
-    { id: uid('hl'), habitId: h2, date: yesterday, completed: true, count: 1 },
-    { id: uid('hl'), habitId: h3, date: today, completed: true, count: 1 },
-  ];
-
-  const demoMoods = [
-    {
-      id: uid('mood'),
-      date: today,
-      timestamp: now - 2 * 3600 * 1000,
-      mood: 'Serene & Focused',
-      emotionalState: 'Composed',
-      stressLevel: 3,
-      anxietyLevel: 2,
-      motivation: 8,
-      energy: 7,
-      mentalClarity: 9,
-      notes: 'Quiet rain outside; steady mental clarity.',
-      isDemo: true,
-    },
-    {
-      id: uid('mood'),
-      date: yesterday,
-      timestamp: now - 26 * 3600 * 1000,
-      mood: 'Melancholic but Creative',
-      emotionalState: 'Reflective',
-      stressLevel: 4,
-      anxietyLevel: 3,
-      motivation: 7,
-      energy: 6,
-      mentalClarity: 8,
-      notes: 'Channelled quietness into writing.',
-      isDemo: true,
-    },
-  ];
-
-  const demoJournals = [
-    {
-      id: uid('jrn'),
-      date: today,
-      createdAt: now - 3600 * 1000,
-      type: 'Evening Journal' as const,
-      title: 'Notes from the Velvet Study',
-      content:
-        'Spent an unhurried evening in deep study. Notice how much sharper my attention becomes once the lamps are dimmed and notifications are banished. Tomorrow I shall guard the first two hours of morning with the same discipline.',
-      mood: 'Serene & Focused',
-      tags: ['sanctuary', 'discipline', 'evening'],
-      isDemo: true,
-    },
-  ];
-
-  const demoHealth = [
-    {
-      id: uid('hlth'),
-      date: today,
-      sleepHours: 7.5,
-      sleepQuality: 8,
-      waterMl: 2100,
-      mealsNotes: 'Warm soup, roasted vegetables, herbal tea.',
-      exerciseMinutes: 35,
-      walkingSteps: 6400,
-      restMinutes: 40,
-      skincareDone: true,
-      personalCareNotes: 'Evening serum & cold water rinse.',
-      customGoalNotes: 'No caffeine after 15:00.',
-      isDemo: true,
-    },
-  ];
-
-  const demoLearning = [
-    {
-      id: uid('lrn'),
-      date: today,
-      subject: 'Classical Aesthetics',
-      minutesSpent: 75,
-      topicCompleted: 'Sublime & Romanticism',
-      bookTitle: 'The Birth of Tragedy',
-      pagesRead: 34,
-      courseName: 'Independent Study',
-      skillLearned: 'Comparative textual annotation',
-      isRevision: false,
-      notes: 'Rich parallels with gothic architecture.',
-      isDemo: true,
-    },
-  ];
-
-  const demoDigitalLife = [
-    {
-      id: uid('dig'),
-      date: today,
-      socialMediaMinutes: 18,
-      entertainmentMinutes: 35,
-      gamingMinutes: 0,
-      browsingMinutes: 22,
-      digitalDistractionsCount: 2,
-      screenTimeTotalMinutes: 210,
-      appNotes: 'Kept social feeds under 20 minutes.',
-      isDemo: true,
-    },
-  ];
-
-  const demoFinances = [
-    {
-      id: uid('fin'),
-      date: today,
-      type: 'expense' as const,
-      amount: 28,
-      category: 'Books & Stationery',
-      description: 'Fountain pen ink & archival notebook',
-      isDemo: true,
-    },
-    {
-      id: uid('fin'),
-      date: yesterday,
-      type: 'savings' as const,
-      amount: 250,
-      category: 'Sanctuary Reserve',
-      description: 'Monthly automated reserve',
-      isDemo: true,
-    },
-  ];
-
-  const demoGrowth = [
-    {
-      id: uid('grw'),
-      date: today,
-      title: '100 Hours of Unbroken Deep Study',
-      type: 'goal' as const,
-      status: 'active' as const,
-      targetDate: dateOffsetISO(30),
-      progress: 42,
-      thingsLearned: 'Distraction intervals drop sharply when phone is in another room.',
-      thingsImproved: 'Evening wind-down consistency.',
-      thingsToChange: 'Eliminate mid-afternoon aimless browsing.',
-      notes: 'Measured purely by verified focus sessions.',
-      isDemo: true,
-    },
-  ];
-
-  return {
-    sessions: demoSessions,
-    activities: demoActivities,
-    tasks: demoTasks,
-    habits: demoHabits,
-    habitLogs: demoHabitLogs,
-    moods: demoMoods,
-    journals: demoJournals,
-    health: demoHealth,
-    learning: demoLearning,
-    digitalLife: demoDigitalLife,
-    finances: demoFinances,
-    growth: demoGrowth,
-  };
 }

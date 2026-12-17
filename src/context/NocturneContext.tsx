@@ -1,8 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
+  AlarmItem,
+  AlarmSoundId,
   ActiveTimerState,
   ActivityEntry,
-  AlarmItem,
   DigitalLifeEntry,
   DistractionCategory,
   DistractionInterval,
@@ -26,14 +27,13 @@ import {
   UserSettings,
 } from '../types/nocturne';
 import {
-  buildDemoData,
   clearActiveTimer,
   createEmptyDatabase,
+  importDatabaseJSON,
   loadActiveTimer,
   loadDatabase,
   saveActiveTimer,
   saveDatabaseKey,
-  saveFullDatabase,
   wipeAllDatabaseData,
 } from '../db/storage';
 import { audioEngine, sendSystemNotification } from '../utils/audio';
@@ -140,10 +140,8 @@ interface NocturneContextValue {
   updateAlarm: (a: AlarmItem) => void;
   deleteAlarm: (id: string) => void;
 
-  loadDemoIntoDb: () => void;
-  clearDemoFromDb: () => void;
+  importBackup: (rawJson: string, mode: 'replace' | 'merge') => Promise<{ ok: boolean; error?: string }>;
   wipeAllData: () => Promise<void>;
-  hasDemoData: boolean;
 }
 
 const NocturneContext = createContext<NocturneContextValue | null>(null);
@@ -176,8 +174,11 @@ export const NocturneProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const lastAlarmMinuteRef = useRef<string>('');
+  const ringingAlarmMetaRef = useRef<{ label: string; sound: AlarmSoundId } | null>(null);
+  const snoozedAlarmsRef = useRef<{ id: string; label: string; sound: AlarmSoundId; triggerAtMs: number }[]>([]);
   const savedSessionIdsRef = useRef<Set<string>>(new Set());
   const undoTimerRef = useRef<number | null>(null);
+  const dbRef = useRef<NocturneDatabase>(db);
 
   // Monotonic + wall-clock hybrid anchors
   const wallAnchorRef = useRef<number>(Date.now());
@@ -201,6 +202,7 @@ export const NocturneProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   useEffect(() => {
     loadDatabase().then((data) => {
+      dbRef.current = data;
       setDb(data);
       data.sessions.forEach((s) => savedSessionIdsRef.current.add(s.id));
       setLoaded(true);
@@ -264,11 +266,10 @@ export const NocturneProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       key: K,
       updater: (prev: NocturneDatabase[K]) => NocturneDatabase[K]
     ) => {
-      setDb((prev) => {
-        const nextVal = updater(prev[key]);
-        saveDatabaseKey(key, nextVal);
-        return { ...prev, [key]: nextVal };
-      });
+      const nextVal = updater(dbRef.current[key]);
+      dbRef.current = { ...dbRef.current, [key]: nextVal };
+      setDb((prev) => ({ ...prev, [key]: nextVal }));
+      void saveDatabaseKey(key, nextVal);
     },
     []
   );
@@ -433,10 +434,32 @@ export const NocturneProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [activeTimer, nowMs, db.settings, archiveTimerSession]);
 
-  // Recurring alarms check
+  // Recurring & snoozed alarms check
   useEffect(() => {
+    const triggerAlarm = (label: string, sound: AlarmSoundId) => {
+      ringingAlarmMetaRef.current = { label, sound };
+      setRingingAlarmLabel(label);
+      audioEngine.startAlarmLoop(
+        sound,
+        db.settings.alarmVolume,
+        db.settings.gradualEscalation,
+        db.settings.enableVibration
+      );
+      if (db.settings.enableSystemNotifications) {
+        sendSystemNotification('NOCTURNE — Sanctuary Alarm', label);
+      }
+    };
+
     const timer = window.setInterval(() => {
-      const d = new Date();
+      const nowEpoch = Date.now();
+      const dueSnoozeIndex = snoozedAlarmsRef.current.findIndex((s) => nowEpoch >= s.triggerAtMs);
+      if (dueSnoozeIndex !== -1) {
+        const [due] = snoozedAlarmsRef.current.splice(dueSnoozeIndex, 1);
+        triggerAlarm(due.label, due.sound);
+        return;
+      }
+
+      const d = new Date(nowEpoch);
       const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(
         2,
         '0'
@@ -451,24 +474,16 @@ export const NocturneProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       if (match) {
         lastAlarmMinuteRef.current = hhmm;
-        setRingingAlarmLabel(match.label);
-        audioEngine.startAlarmLoop(
-          match.sound,
-          db.settings.alarmVolume,
-          db.settings.gradualEscalation,
-          db.settings.enableVibration
-        );
-        if (db.settings.enableSystemNotifications) {
-          sendSystemNotification('NOCTURNE — Sanctuary Alarm', match.label);
-        }
+        triggerAlarm(match.label, match.sound);
       }
-    }, 10000);
+    }, 5000);
     return () => clearInterval(timer);
   }, [db.alarms, db.settings]);
 
   const dismissAlarm = useCallback(() => {
     audioEngine.stopAlarm();
     setRingingAlarmLabel(null);
+    ringingAlarmMetaRef.current = null;
     if (activeTimer?.status === 'completed') {
       setActiveTimer(null);
       clearActiveTimer();
@@ -481,6 +496,7 @@ export const NocturneProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setRingingAlarmLabel(null);
       const now = getAccurateNow();
       if (activeTimer && activeTimer.status === 'completed') {
+        ringingAlarmMetaRef.current = null;
         // Start a fresh snooze extension session
         const nextId = uid('sess');
         setActiveTimer({
@@ -497,6 +513,15 @@ export const NocturneProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           alarmFired: false,
         });
         setLastCompletedSession(null);
+      } else if (ringingAlarmMetaRef.current) {
+        const meta = ringingAlarmMetaRef.current;
+        ringingAlarmMetaRef.current = null;
+        snoozedAlarmsRef.current.push({
+          id: uid('snooze'),
+          label: `${meta.label} (Snoozed)`,
+          sound: meta.sound,
+          triggerAtMs: Date.now() + minutes * 60 * 1000,
+        });
       }
     },
     [activeTimer, getAccurateNow]
@@ -761,7 +786,20 @@ export const NocturneProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const updateSettings = useCallback(
     (patch: Partial<UserSettings>) => {
-      persistKey('settings', (prev) => ({ ...prev, ...patch }));
+      const sanitized: Partial<UserSettings> = { ...patch };
+      if (typeof sanitized.dailyFocusGoalMinutes === 'number' && !Number.isNaN(sanitized.dailyFocusGoalMinutes)) {
+        sanitized.dailyFocusGoalMinutes = Math.max(1, Math.round(sanitized.dailyFocusGoalMinutes));
+      }
+      if (typeof sanitized.weeklyFocusGoalMinutes === 'number' && !Number.isNaN(sanitized.weeklyFocusGoalMinutes)) {
+        sanitized.weeklyFocusGoalMinutes = Math.max(1, Math.round(sanitized.weeklyFocusGoalMinutes));
+      }
+      if (typeof sanitized.dailyTaskGoal === 'number' && !Number.isNaN(sanitized.dailyTaskGoal)) {
+        sanitized.dailyTaskGoal = Math.max(1, Math.round(sanitized.dailyTaskGoal));
+      }
+      if (typeof sanitized.monthlyBudgetLimit === 'number' && !Number.isNaN(sanitized.monthlyBudgetLimit)) {
+        sanitized.monthlyBudgetLimit = Math.max(0, sanitized.monthlyBudgetLimit);
+      }
+      persistKey('settings', (prev) => ({ ...prev, ...sanitized }));
     },
     [persistKey]
   );
@@ -976,65 +1014,33 @@ export const NocturneProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [persistKey]
   );
 
-  const loadDemoIntoDb = useCallback(() => {
-    const demo = buildDemoData();
-    setDb((prev) => {
-      const next: NocturneDatabase = {
-        ...prev,
-        sessions: [...(demo.sessions || []), ...prev.sessions.filter((x) => !x.isDemo)],
-        activities: [...(demo.activities || []), ...prev.activities.filter((x) => !x.isDemo)],
-        tasks: [...(demo.tasks || []), ...prev.tasks.filter((x) => !x.isDemo)],
-        habits: [...(demo.habits || []), ...prev.habits.filter((x) => !x.isDemo)],
-        habitLogs: [...(demo.habitLogs || []), ...prev.habitLogs],
-        moods: [...(demo.moods || []), ...prev.moods.filter((x) => !x.isDemo)],
-        journals: [...(demo.journals || []), ...prev.journals.filter((x) => !x.isDemo)],
-        health: [...(demo.health || []), ...prev.health.filter((x) => !x.isDemo)],
-        learning: [...(demo.learning || []), ...prev.learning.filter((x) => !x.isDemo)],
-        digitalLife: [...(demo.digitalLife || []), ...prev.digitalLife.filter((x) => !x.isDemo)],
-        finances: [...(demo.finances || []), ...prev.finances.filter((x) => !x.isDemo)],
-        growth: [...(demo.growth || []), ...prev.growth.filter((x) => !x.isDemo)],
-      };
-      saveFullDatabase(next);
-      return next;
-    });
-  }, []);
-
-  const clearDemoFromDb = useCallback(() => {
-    setDb((prev) => {
-      const demoHabitIds = new Set(prev.habits.filter((h) => h.isDemo).map((h) => h.id));
-      const next: NocturneDatabase = {
-        ...prev,
-        sessions: prev.sessions.filter((x) => !x.isDemo),
-        activities: prev.activities.filter((x) => !x.isDemo),
-        tasks: prev.tasks.filter((x) => !x.isDemo),
-        habits: prev.habits.filter((x) => !x.isDemo),
-        habitLogs: prev.habitLogs.filter((l) => !demoHabitIds.has(l.habitId)),
-        moods: prev.moods.filter((x) => !x.isDemo),
-        journals: prev.journals.filter((x) => !x.isDemo),
-        health: prev.health.filter((x) => !x.isDemo),
-        learning: prev.learning.filter((x) => !x.isDemo),
-        digitalLife: prev.digitalLife.filter((x) => !x.isDemo),
-        finances: prev.finances.filter((x) => !x.isDemo),
-        growth: prev.growth.filter((x) => !x.isDemo),
-      };
-      saveFullDatabase(next);
-      return next;
-    });
-  }, []);
+  const importBackup = useCallback(
+    async (rawJson: string, mode: 'replace' | 'merge'): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const nextDb = await importDatabaseJSON(rawJson, dbRef.current, mode);
+        dbRef.current = nextDb;
+        savedSessionIdsRef.current.clear();
+        nextDb.sessions.forEach((s) => savedSessionIdsRef.current.add(s.id));
+        setDb(nextDb);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to import JSON backup.',
+        };
+      }
+    },
+    []
+  );
 
   const wipeAllData = useCallback(async () => {
     const fresh = await wipeAllDatabaseData();
+    dbRef.current = fresh;
     savedSessionIdsRef.current.clear();
     setDb(fresh);
     setActiveTimer(null);
     setLastCompletedSession(null);
   }, []);
-
-  const hasDemoData =
-    db.sessions.some((x) => x.isDemo) ||
-    db.activities.some((x) => x.isDemo) ||
-    db.tasks.some((x) => x.isDemo) ||
-    db.habits.some((x) => x.isDemo);
 
   return (
     <NocturneContext.Provider
@@ -1104,10 +1110,8 @@ export const NocturneProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         addAlarm,
         updateAlarm,
         deleteAlarm,
-        loadDemoIntoDb,
-        clearDemoFromDb,
+        importBackup,
         wipeAllData,
-        hasDemoData,
       }}
     >
       {children}

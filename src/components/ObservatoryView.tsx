@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import { useNocturne } from '../context/NocturneContext';
-import { InsightsCategory } from '../types/nocturne';
+import { InsightsCategory, ModuleToggles } from '../types/nocturne';
 import {
   dateOffsetISO,
   dateToISO,
@@ -25,11 +25,42 @@ const CATEGORIES: { id: InsightsCategory; label: string }[] = [
   { id: 'finance', label: 'Finance' },
 ];
 
+const isCategoryEnabled = (id: InsightsCategory, modules: ModuleToggles): boolean => {
+  switch (id) {
+    case 'productivity':
+    case 'time':
+      return modules.productivity;
+    case 'habits':
+      return modules.habits;
+    case 'wellness':
+      return modules.health || modules.mood;
+    case 'learning':
+      return modules.learning;
+    case 'digital':
+      return modules.digitalLife;
+    case 'growth':
+      return modules.growth;
+    case 'finance':
+      return modules.finance;
+  }
+};
+
 export const ObservatoryView: React.FC = () => {
   const { db, insightsCategory, setInsightsCategory } = useNocturne();
   const [period, setPeriod] = useState<Period>('week');
   const [customStart, setCustomStart] = useState(dateOffsetISO(-14));
   const [customEnd, setCustomEnd] = useState(todayISO());
+
+  const enabledCategories = useMemo(
+    () => CATEGORIES.filter((c) => isCategoryEnabled(c.id, db.settings.modules)),
+    [db.settings.modules]
+  );
+
+  useEffect(() => {
+    if (enabledCategories.length > 0 && !enabledCategories.some((c) => c.id === insightsCategory)) {
+      setInsightsCategory(enabledCategories[0].id);
+    }
+  }, [enabledCategories, insightsCategory, setInsightsCategory]);
 
   const { startIso, endIso } = useMemo(() => {
     const today = todayISO();
@@ -140,24 +171,32 @@ export const ObservatoryView: React.FC = () => {
         </div>
       )}
 
-      {/* 8 Clean Analytics Category Pills */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 22 }}>
-        {CATEGORIES.map((c) => (
-          <button
-            key={c.id}
-            onClick={() => setInsightsCategory(c.id)}
-            className={insightsCategory === c.id ? 'btn-gold' : 'btn-ghost'}
-            style={{
-              padding: '7px 14px',
-              fontSize: '0.84rem',
-              textTransform: 'none',
-              letterSpacing: '0.02em',
-            }}
-          >
-            {c.label}
-          </button>
-        ))}
-      </div>
+      {/* Clean Analytics Category Pills (respects module toggles) */}
+      {enabledCategories.length === 0 ? (
+        <div className="gothic-card" style={{ marginBottom: 22 }}>
+          <p className="text-muted" style={{ margin: 0 }}>
+            All analytics modules are currently hidden in Settings &amp; Alarms. Enable at least one module to view Observatory insights.
+          </p>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 22 }}>
+          {enabledCategories.map((c) => (
+            <button
+              key={c.id}
+              onClick={() => setInsightsCategory(c.id)}
+              className={insightsCategory === c.id ? 'btn-gold' : 'btn-ghost'}
+              style={{
+                padding: '7px 14px',
+                fontSize: '0.84rem',
+                textTransform: 'none',
+                letterSpacing: '0.02em',
+              }}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Category 1: PRODUCTIVITY */}
       {insightsCategory === 'productivity' && (

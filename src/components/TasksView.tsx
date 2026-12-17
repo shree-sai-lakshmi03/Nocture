@@ -213,7 +213,7 @@ export const TasksView: React.FC = () => {
                     </button>
                     <div style={{ flex: 1 }}>
                       <div style={{ fontSize: '0.96rem', textDecoration: t.completed ? 'line-through' : 'none', opacity: t.completed ? 0.65 : 1 }}>
-                        {t.title} {t.isDemo && <span className="nocturne-pill">Demo</span>}
+                        {t.title}
                       </div>
                       <div style={{ fontSize: '0.76rem', color: 'var(--text-taupe)', marginTop: 3, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                         <span className="nocturne-pill nocturne-pill-wine">{t.priority}</span>

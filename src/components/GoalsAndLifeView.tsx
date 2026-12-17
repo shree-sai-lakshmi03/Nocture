@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { useNocturne } from '../context/NocturneContext';
 import { GrowthEntry } from '../types/nocturne';
@@ -75,14 +75,25 @@ export const GoalsAndLifeView: React.FC = () => {
   const [finCat, setFinCat] = useState('General');
   const [finDesc, setFinDesc] = useState('');
 
-  const availableTabs: { id: LifeTab; label: string; enabled: boolean }[] = [
-    { id: 'growth', label: 'Personal Growth', enabled: db.settings.modules.growth },
-    { id: 'mood', label: 'Mood & Emotion', enabled: db.settings.modules.mood },
-    { id: 'health', label: 'Health & Wellness', enabled: db.settings.modules.health },
-    { id: 'learning', label: 'Learning & Books', enabled: db.settings.modules.learning },
-    { id: 'digital', label: 'Digital Life', enabled: db.settings.modules.digitalLife },
-    { id: 'finance', label: 'Personal Finance', enabled: db.settings.modules.finance },
-  ];
+  const availableTabs: { id: LifeTab; label: string; enabled: boolean }[] = useMemo(
+    () => [
+      { id: 'growth', label: 'Personal Growth', enabled: db.settings.modules.growth },
+      { id: 'mood', label: 'Mood & Emotion', enabled: db.settings.modules.mood },
+      { id: 'health', label: 'Health & Wellness', enabled: db.settings.modules.health },
+      { id: 'learning', label: 'Learning & Books', enabled: db.settings.modules.learning },
+      { id: 'digital', label: 'Digital Life', enabled: db.settings.modules.digitalLife },
+      { id: 'finance', label: 'Personal Finance', enabled: db.settings.modules.finance },
+    ],
+    [db.settings.modules]
+  );
+
+  const enabledTabs = useMemo(() => availableTabs.filter((t) => t.enabled), [availableTabs]);
+
+  useEffect(() => {
+    if (enabledTabs.length > 0 && !enabledTabs.some((t) => t.id === tab)) {
+      setTab(enabledTabs[0].id);
+    }
+  }, [enabledTabs, tab]);
 
   const totalIncome = db.finances.filter((f) => f.type === 'income').reduce((a, f) => a + f.amount, 0);
   const totalExpenses = db.finances.filter((f) => f.type === 'expense').reduce((a, f) => a + f.amount, 0);
@@ -182,8 +193,7 @@ export const GoalsAndLifeView: React.FC = () => {
               <div key={g.id} className="gothic-card">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
-                    <span className="nocturne-pill nocturne-pill-gold">{g.type}</span>{' '}
-                    {g.isDemo && <span className="nocturne-pill">Demo</span>}
+                    <span className="nocturne-pill nocturne-pill-gold">{g.type}</span>
                     <h4 style={{ fontSize: '1.2rem', marginTop: 6 }}>{g.title}</h4>
                   </div>
                   <button className="btn-ghost" style={{ padding: '4px 8px' }} onClick={() => deleteGrowth(g.id)}>

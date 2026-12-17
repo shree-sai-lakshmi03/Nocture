@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Lock, Plus, Search, Trash2, Unlock } from 'lucide-react';
 import { useNocturne } from '../context/NocturneContext';
 import { JournalType } from '../types/nocturne';
+import { verifyPasscode } from '../db/storage';
 import { todayISO, uid } from '../utils/time';
 import { GothicArchHeader } from './Ornaments';
 
@@ -23,6 +24,12 @@ export const JournalView: React.FC = () => {
   const [unlocked, setUnlocked] = useState(!db.settings.journalPinHash);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+
+  useEffect(() => {
+    setUnlocked(!db.settings.journalPinHash);
+    setPinInput('');
+    setPinError('');
+  }, [db.settings.journalPinHash]);
 
   const [type, setType] = useState<JournalType>('Evening Journal');
   const [date, setDate] = useState(todayISO());
@@ -65,13 +72,29 @@ export const JournalView: React.FC = () => {
   };
 
   if (!unlocked && db.settings.journalPinHash) {
+    const handleUnlock = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const ok = await verifyPasscode(pinInput, db.settings.journalPinHash);
+      if (ok) {
+        setUnlocked(true);
+        setPinInput('');
+        setPinError('');
+      } else {
+        setPinError('Incorrect passcode.');
+      }
+    };
+
     return (
       <div className="animate-fade-in">
         <GothicArchHeader
           title="The Private Diary"
           subtitle="Your personal archive is sealed."
         />
-        <div className="gothic-card parchment-surface" style={{ maxWidth: 420, margin: '40px auto', textAlign: 'center' }}>
+        <form
+          onSubmit={handleUnlock}
+          className="gothic-card parchment-surface"
+          style={{ maxWidth: 420, margin: '40px auto', textAlign: 'center' }}
+        >
           <Lock size={28} color="#B69A65" style={{ marginBottom: 12 }} />
           <h3 style={{ fontSize: '1.4rem', marginBottom: 8 }}>Enter Sanctuary Passcode</h3>
           <input
@@ -81,22 +104,13 @@ export const JournalView: React.FC = () => {
             value={pinInput}
             onChange={(e) => setPinInput(e.target.value)}
             style={{ marginBottom: 12, textAlign: 'center' }}
+            autoFocus
           />
           {pinError && <div style={{ color: '#e2a5af', fontSize: '0.84rem', marginBottom: 10 }}>{pinError}</div>}
-          <button
-            className="btn-gold"
-            onClick={() => {
-              if (pinInput === db.settings.journalPinHash) {
-                setUnlocked(true);
-                setPinError('');
-              } else {
-                setPinError('Incorrect passcode.');
-              }
-            }}
-          >
+          <button type="submit" className="btn-gold">
             <Unlock size={15} /> Unseal Diary
           </button>
-        </div>
+        </form>
       </div>
     );
   }
@@ -107,7 +121,7 @@ export const JournalView: React.FC = () => {
         title="The Private Diary"
         subtitle="An antique parchment-inspired sanctuary for nocturnal reflections, gratitude, and unguarded thought."
         rightSlot={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <Search size={15} color="#A99A91" />
             <input
               className="nocturne-input"
@@ -116,6 +130,16 @@ export const JournalView: React.FC = () => {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
+            {db.settings.journalPinHash && (
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setUnlocked(false)}
+                title="Seal Diary"
+              >
+                <Lock size={14} /> Seal
+              </button>
+            )}
           </div>
         }
       />
@@ -222,7 +246,7 @@ export const JournalView: React.FC = () => {
                       {j.type} · {j.date} · {j.mood}
                     </div>
                     <h3 style={{ fontSize: '1.35rem', marginTop: 2 }}>
-                      {j.title} {j.isDemo && <span className="nocturne-pill">Demo</span>}
+                      {j.title}
                     </h3>
                   </div>
                   <button className="btn-ghost" style={{ padding: '4px 8px' }} onClick={() => deleteJournal(j.id)}>

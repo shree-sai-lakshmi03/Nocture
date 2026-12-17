@@ -130,7 +130,6 @@ export interface FocusSession {
   focusQuality: number; // 0-100
   notes: string;
   completed: boolean;
-  isDemo?: boolean;
 }
 
 export interface ActiveTimerState {
@@ -170,7 +169,6 @@ export interface ActivityEntry {
   productivityRating: number;
   tags: string[];
   allowOverlap?: boolean;
-  isDemo?: boolean;
 }
 
 export interface Subtask {
@@ -195,7 +193,6 @@ export interface TaskItem {
   notes: string;
   reminderTime: string;
   createdAt: string;
-  isDemo?: boolean;
 }
 
 export interface HabitItem {
@@ -206,7 +203,6 @@ export interface HabitItem {
   targetCount: number;
   reminderTime: string;
   createdAt: string;
-  isDemo?: boolean;
 }
 
 export interface HabitLog {
@@ -229,7 +225,6 @@ export interface MoodEntry {
   energy: number;
   mentalClarity: number;
   notes: string;
-  isDemo?: boolean;
 }
 
 export type JournalType =
@@ -253,7 +248,6 @@ export interface JournalEntry {
   mood: string;
   tags: string[];
   locked?: boolean;
-  isDemo?: boolean;
 }
 
 export interface HealthEntry {
@@ -269,7 +263,6 @@ export interface HealthEntry {
   skincareDone: boolean;
   personalCareNotes: string;
   customGoalNotes: string;
-  isDemo?: boolean;
 }
 
 export interface LearningEntry {
@@ -284,7 +277,6 @@ export interface LearningEntry {
   skillLearned: string;
   isRevision: boolean;
   notes: string;
-  isDemo?: boolean;
 }
 
 export interface DigitalLifeEntry {
@@ -297,7 +289,6 @@ export interface DigitalLifeEntry {
   digitalDistractionsCount: number;
   screenTimeTotalMinutes: number;
   appNotes: string;
-  isDemo?: boolean;
 }
 
 export interface FinanceEntry {
@@ -307,7 +298,6 @@ export interface FinanceEntry {
   amount: number;
   category: string;
   description: string;
-  isDemo?: boolean;
 }
 
 export interface GrowthEntry {
@@ -322,7 +312,6 @@ export interface GrowthEntry {
   thingsImproved: string;
   thingsToChange: string;
   notes: string;
-  isDemo?: boolean;
 }
 
 export interface AlarmItem {

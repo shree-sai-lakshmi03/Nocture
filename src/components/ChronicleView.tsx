@@ -32,7 +32,6 @@ interface UnifiedTimelineEvent {
   title: string;
   subtitle: string;
   durationLabel?: string;
-  isDemo?: boolean;
   rawActivity?: ActivityEntry;
   rawSessionId?: string;
   rawJournalId?: string;
@@ -105,7 +104,6 @@ export const ChronicleView: React.FC = () => {
         title: a.subcategory ? `${a.category} · ${a.subcategory}` : a.category,
         subtitle: a.notes || `Mood: ${a.mood} · Energy ${a.energyLevel}/10`,
         durationLabel: formatMinutesHuman(a.durationMinutes),
-        isDemo: a.isDemo,
         rawActivity: a,
       });
     });
@@ -123,7 +121,6 @@ export const ChronicleView: React.FC = () => {
           s.distractions.length === 1 ? 'distraction' : 'distractions'
         }${s.notes ? ` · ${s.notes}` : ''}`,
         durationLabel: formatDurationMs(s.totalFocusMs, false),
-        isDemo: s.isDemo,
         rawSessionId: s.id,
       });
 
@@ -137,7 +134,6 @@ export const ChronicleView: React.FC = () => {
           title: `Interruption: ${d.category}`,
           subtitle: d.notes || `During "${s.name}"`,
           durationLabel: formatDurationMs(d.durationMs, false),
-          isDemo: s.isDemo,
         });
       });
     });
@@ -151,7 +147,6 @@ export const ChronicleView: React.FC = () => {
         kind: 'journal',
         title: `${j.type}: ${j.title}`,
         subtitle: j.content.slice(0, 140) + (j.content.length > 140 ? '…' : ''),
-        isDemo: j.isDemo,
         rawJournalId: j.id,
       });
     });
@@ -439,7 +434,6 @@ export const ChronicleView: React.FC = () => {
                       )}
                       {ev.kind === 'journal' && <BookOpen size={13} color="#B99A69" />}
                       {ev.kind === 'session' && <Clock size={13} color="#B99A69" />}
-                      {ev.isDemo && <span className="nocturne-pill">Demo</span>}
                     </div>
                     {ev.subtitle && (
                       <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginTop: 4 }}>

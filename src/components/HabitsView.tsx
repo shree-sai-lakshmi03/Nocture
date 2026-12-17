@@ -113,7 +113,7 @@ export const HabitsView: React.FC = () => {
                     </button>
                     <div>
                       <h3 style={{ fontSize: '1.25rem' }}>
-                        {h.name} {h.isDemo && <span className="nocturne-pill">Demo</span>}
+                        {h.name}
                       </h3>
                       <div style={{ fontSize: '0.78rem', color: 'var(--text-taupe)' }}>
                         {h.frequency.toUpperCase()} · {h.category} · 14-Day Consistency: <strong className="text-gold">{rate}%</strong>

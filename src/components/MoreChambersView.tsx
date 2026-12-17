@@ -12,8 +12,8 @@ import {
   Heart,
   Plus,
   Settings,
-  Sparkles,
   Trash2,
+  Upload,
   User,
   Volume2,
 } from 'lucide-react';
@@ -26,7 +26,7 @@ import {
   MoreChamber,
   VampirePersonality,
 } from '../types/nocturne';
-import { exportCSV, exportDatabaseJSON } from '../db/storage';
+import { exportCSV, exportDatabaseJSON, hashPasscode } from '../db/storage';
 import { audioEngine } from '../utils/audio';
 import { dateOffsetISO, dateToISO, formatDurationMs, uid } from '../utils/time';
 import { GothicArchHeader } from './Ornaments';
@@ -92,10 +92,28 @@ const CHAMBER_CARDS: {
   {
     id: 'data',
     title: 'Data & Sovereignty',
-    desc: 'JSON & CSV exports, Demo Chronicle toggle, and complete wipe.',
+    desc: 'JSON backup export & import, CSV exports, and complete wipe.',
     icon: Database,
   },
 ];
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+const isChamberVisible = (id: MoreChamber, modules: ModuleToggles): boolean => {
+  if (id === 'habits') return modules.habits;
+  if (id === 'goals') return modules.growth;
+  if (id === 'trackers') {
+    return (
+      modules.growth ||
+      modules.mood ||
+      modules.health ||
+      modules.learning ||
+      modules.digitalLife ||
+      modules.finance
+    );
+  }
+  return true;
+};
 
 export const MoreChambersView: React.FC = () => {
   const {
@@ -106,9 +124,7 @@ export const MoreChambersView: React.FC = () => {
     addAlarm,
     updateAlarm,
     deleteAlarm,
-    loadDemoIntoDb,
-    clearDemoFromDb,
-    hasDemoData,
+    importBackup,
     wipeAllData,
   } = useNocturne();
 
@@ -116,7 +132,38 @@ export const MoreChambersView: React.FC = () => {
   const [alarmTime, setAlarmTime] = useState('22:00');
   const [alarmCategory, setAlarmCategory] = useState<AlarmItem['category']>('custom');
   const [alarmSound, setAlarmSound] = useState<AlarmSoundId>('velvet_chime');
+  const [alarmDays, setAlarmDays] = useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
+  const [newPin, setNewPin] = useState('');
+  const [pinSavedMsg, setPinSavedMsg] = useState('');
+  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
+  const [importFeedback, setImportFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
+
+  const toggleAlarmDay = (dayIndex: number) => {
+    setAlarmDays((prev) =>
+      prev.includes(dayIndex) ? prev.filter((d) => d !== dayIndex) : [...prev, dayIndex].sort()
+    );
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = await importBackup(text, importMode);
+      if (res.ok) {
+        setImportFeedback({
+          ok: true,
+          text: `Backup restored (${importMode === 'merge' ? 'merged with existing records' : 'replaced database'}).`,
+        });
+      } else {
+        setImportFeedback({ ok: false, text: res.error || 'Import failed.' });
+      }
+    } catch {
+      setImportFeedback({ ok: false, text: 'Could not read the selected file.' });
+    }
+  };
 
   const downloadFile = (filename: string, content: string, mime: string) => {
     const blob = new Blob([content], { type: mime });
@@ -264,6 +311,7 @@ export const MoreChambersView: React.FC = () => {
                       <label className="nocturne-label">Daily Focus Goal (min)</label>
                       <input
                         type="number"
+                        min={1}
                         className="nocturne-input"
                         value={db.settings.dailyFocusGoalMinutes}
                         onChange={(e) => updateSettings({ dailyFocusGoalMinutes: Number(e.target.value) })}
@@ -273,6 +321,7 @@ export const MoreChambersView: React.FC = () => {
                       <label className="nocturne-label">Weekly Focus Goal (min)</label>
                       <input
                         type="number"
+                        min={1}
                         className="nocturne-input"
                         value={db.settings.weeklyFocusGoalMinutes}
                         onChange={(e) => updateSettings({ weeklyFocusGoalMinutes: Number(e.target.value) })}
@@ -355,13 +404,53 @@ export const MoreChambersView: React.FC = () => {
                     </select>
                   </div>
                   <div>
-                    <label className="nocturne-label">Private Diary Passcode (blank = unlocked)</label>
-                    <input
-                      type="password"
-                      className="nocturne-input"
-                      value={db.settings.journalPinHash}
-                      onChange={(e) => updateSettings({ journalPinHash: e.target.value })}
-                    />
+                    <label className="nocturne-label">
+                      Private Diary Passcode ({db.settings.journalPinHash ? 'Locked with SHA-256' : 'Unlocked'})
+                    </label>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <input
+                        type="password"
+                        className="nocturne-input"
+                        style={{ flex: 1, minWidth: 160 }}
+                        placeholder={db.settings.journalPinHash ? 'Enter new passcode...' : 'Set a passcode...'}
+                        value={newPin}
+                        onChange={(e) => {
+                          setNewPin(e.target.value);
+                          setPinSavedMsg('');
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-gold"
+                        disabled={!newPin.trim()}
+                        onClick={async () => {
+                          const hashed = await hashPasscode(newPin);
+                          updateSettings({ journalPinHash: hashed });
+                          setNewPin('');
+                          setPinSavedMsg('Passcode encrypted and saved.');
+                        }}
+                      >
+                        Save
+                      </button>
+                      {db.settings.journalPinHash && (
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          onClick={() => {
+                            updateSettings({ journalPinHash: '' });
+                            setNewPin('');
+                            setPinSavedMsg('Passcode removed.');
+                          }}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    {pinSavedMsg && (
+                      <div className="text-gold" style={{ fontSize: '0.78rem', marginTop: 6 }}>
+                        {pinSavedMsg}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -413,36 +502,55 @@ export const MoreChambersView: React.FC = () => {
                     category: alarmCategory,
                     sound: alarmSound,
                     enabled: true,
-                    recurringDays: [0, 1, 2, 3, 4, 5, 6],
+                    recurringDays: alarmDays.length > 0 ? alarmDays : [0, 1, 2, 3, 4, 5, 6],
                   });
                   setAlarmLabel('');
                 }}
-                style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 14 }}
+                style={{ display: 'grid', gap: 10, marginBottom: 14 }}
               >
-                <div style={{ flex: 2, minWidth: 180 }}>
-                  <label className="nocturne-label">Label</label>
-                  <input className="nocturne-input" value={alarmLabel} onChange={(e) => setAlarmLabel(e.target.value)} required />
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                  <div style={{ flex: 2, minWidth: 180 }}>
+                    <label className="nocturne-label">Label</label>
+                    <input className="nocturne-input" value={alarmLabel} onChange={(e) => setAlarmLabel(e.target.value)} required />
+                  </div>
+                  <div>
+                    <label className="nocturne-label">Time</label>
+                    <input type="time" className="nocturne-input" value={alarmTime} onChange={(e) => setAlarmTime(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="nocturne-label">Sound</label>
+                    <select className="nocturne-select" value={alarmSound} onChange={(e) => setAlarmSound(e.target.value as AlarmSoundId)}>
+                      <option value="cathedral_bell">Cathedral Bell</option>
+                      <option value="velvet_chime">Velvet Chime</option>
+                      <option value="midnight_harp">Midnight Harp</option>
+                      <option value="pocket_watch_gong">Pocket Watch Gong</option>
+                      <option value="candlelight_drone">Candlelight Drone</option>
+                    </select>
+                  </div>
+                  <button type="button" className="btn-ghost" onClick={() => audioEngine.playOnce(alarmSound, db.settings.alarmVolume)}>
+                    <Volume2 size={14} /> Preview
+                  </button>
+                  <button type="submit" className="btn-gold">
+                    <Plus size={14} /> Add
+                  </button>
                 </div>
-                <div>
-                  <label className="nocturne-label">Time</label>
-                  <input type="time" className="nocturne-input" value={alarmTime} onChange={(e) => setAlarmTime(e.target.value)} />
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span className="nocturne-label" style={{ margin: 0, marginRight: 4 }}>Repeat Days:</span>
+                  {WEEKDAYS.map((dayName, idx) => {
+                    const selected = alarmDays.includes(idx);
+                    return (
+                      <button
+                        key={dayName}
+                        type="button"
+                        onClick={() => toggleAlarmDay(idx)}
+                        className={selected ? 'btn-gold' : 'btn-ghost'}
+                        style={{ padding: '4px 9px', fontSize: '0.75rem' }}
+                      >
+                        {dayName}
+                      </button>
+                    );
+                  })}
                 </div>
-                <div>
-                  <label className="nocturne-label">Sound</label>
-                  <select className="nocturne-select" value={alarmSound} onChange={(e) => setAlarmSound(e.target.value as AlarmSoundId)}>
-                    <option value="cathedral_bell">Cathedral Bell</option>
-                    <option value="velvet_chime">Velvet Chime</option>
-                    <option value="midnight_harp">Midnight Harp</option>
-                    <option value="pocket_watch_gong">Pocket Watch Gong</option>
-                    <option value="candlelight_drone">Candlelight Drone</option>
-                  </select>
-                </div>
-                <button type="button" className="btn-ghost" onClick={() => audioEngine.playOnce(alarmSound, db.settings.alarmVolume)}>
-                  <Volume2 size={14} /> Preview
-                </button>
-                <button type="submit" className="btn-gold">
-                  <Plus size={14} /> Add
-                </button>
               </form>
               <div style={{ display: 'grid', gap: 8 }}>
                 {db.alarms.map((a) => (
@@ -455,11 +563,18 @@ export const MoreChambersView: React.FC = () => {
                       padding: '8px 12px',
                       borderRadius: 6,
                       border: '1px solid var(--gold-hairline)',
+                      gap: 8,
+                      flexWrap: 'wrap',
                     }}
                   >
                     <div>
                       <strong className="font-mono-num text-gold" style={{ marginRight: 10 }}>{a.time}</strong>
                       <span>{a.label}</span>
+                      <span className="text-muted" style={{ fontSize: '0.76rem', marginLeft: 10 }}>
+                        {a.recurringDays.length === 0 || a.recurringDays.length === 7
+                          ? 'Every day'
+                          : a.recurringDays.map((d) => WEEKDAYS[d]).join(', ')}
+                      </span>
                     </div>
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                       <input
@@ -482,71 +597,99 @@ export const MoreChambersView: React.FC = () => {
           <div>
             <GothicArchHeader
               title="Data Management & Privacy"
-              subtitle="Every record stays locally in your browser. Export backups anytime or manage demo records."
+              subtitle="Every record stays locally in your browser. Export backups or import a saved JSON archive to transfer between devices or live links."
             />
-            <div className="gothic-card" style={{ display: 'grid', gap: 16 }}>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-                <button
-                  className="btn-gold"
-                  onClick={() =>
-                    downloadFile(
-                      `nocturne-backup-${new Date().toISOString().slice(0, 10)}.json`,
-                      exportDatabaseJSON(db),
-                      'application/json'
-                    )
-                  }
-                >
-                  <Download size={15} /> Export Full JSON Backup
-                </button>
-                <button
-                  className="btn-ghost"
-                  onClick={() =>
-                    downloadFile(
-                      'nocturne-sessions.csv',
-                      exportCSV(db.sessions as unknown as Record<string, unknown>[]),
-                      'text/csv'
-                    )
-                  }
-                >
-                  Export Sessions CSV
-                </button>
-                <button
-                  className="btn-ghost"
-                  onClick={() =>
-                    downloadFile(
-                      'nocturne-activities.csv',
-                      exportCSV(db.activities as unknown as Record<string, unknown>[]),
-                      'text/csv'
-                    )
-                  }
-                >
-                  Export Activities CSV
-                </button>
-                <button
-                  className="btn-ghost"
-                  onClick={() =>
-                    downloadFile(
-                      'nocturne-tasks.csv',
-                      exportCSV(db.tasks as unknown as Record<string, unknown>[]),
-                      'text/csv'
-                    )
-                  }
-                >
-                  Export Tasks CSV
-                </button>
+            <div className="gothic-card" style={{ display: 'grid', gap: 18 }}>
+              <div>
+                <div className="nocturne-label" style={{ marginBottom: 8 }}>Export Backups</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                  <button
+                    className="btn-gold"
+                    onClick={() =>
+                      downloadFile(
+                        `nocturne-backup-${new Date().toISOString().slice(0, 10)}.json`,
+                        exportDatabaseJSON(db),
+                        'application/json'
+                      )
+                    }
+                  >
+                    <Download size={15} /> Export Full JSON Backup
+                  </button>
+                  <button
+                    className="btn-ghost"
+                    onClick={() =>
+                      downloadFile(
+                        'nocturne-sessions.csv',
+                        exportCSV(db.sessions as unknown as Record<string, unknown>[]),
+                        'text/csv'
+                      )
+                    }
+                  >
+                    Export Sessions CSV
+                  </button>
+                  <button
+                    className="btn-ghost"
+                    onClick={() =>
+                      downloadFile(
+                        'nocturne-activities.csv',
+                        exportCSV(db.activities as unknown as Record<string, unknown>[]),
+                        'text/csv'
+                      )
+                    }
+                  >
+                    Export Activities CSV
+                  </button>
+                  <button
+                    className="btn-ghost"
+                    onClick={() =>
+                      downloadFile(
+                        'nocturne-tasks.csv',
+                        exportCSV(db.tasks as unknown as Record<string, unknown>[]),
+                        'text/csv'
+                      )
+                    }
+                  >
+                    Export Tasks CSV
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ paddingTop: 14, borderTop: '1px solid var(--gold-hairline)' }}>
+                <div className="nocturne-label" style={{ marginBottom: 8 }}>Restore / Import JSON Backup</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                  <select
+                    className="nocturne-select"
+                    style={{ width: 'auto' }}
+                    value={importMode}
+                    onChange={(e) => setImportMode(e.target.value as 'merge' | 'replace')}
+                  >
+                    <option value="merge">Merge with existing data</option>
+                    <option value="replace">Replace all existing data</option>
+                  </select>
+                  <label className="btn-ghost" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Upload size={14} /> Choose JSON Backup
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      style={{ display: 'none' }}
+                      onChange={handleImportFile}
+                    />
+                  </label>
+                </div>
+                {importFeedback && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      fontSize: '0.84rem',
+                      color: importFeedback.ok ? '#B99A69' : '#eab2bd',
+                    }}
+                  >
+                    {importFeedback.text}
+                  </div>
+                )}
               </div>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, paddingTop: 14, borderTop: '1px solid var(--gold-hairline)' }}>
-                {hasDemoData ? (
-                  <button className="btn-ghost" onClick={clearDemoFromDb}>
-                    Remove Demo Data
-                  </button>
-                ) : (
-                  <button className="btn-ghost" onClick={loadDemoIntoDb}>
-                    <Sparkles size={14} /> Load Demo Chronicle
-                  </button>
-                )}
-
                 {!confirmWipe ? (
                   <button className="btn-danger" onClick={() => setConfirmWipe(true)}>
                     <Trash2 size={15} /> Delete All Data
@@ -587,7 +730,7 @@ export const MoreChambersView: React.FC = () => {
       />
 
       <div className="grid-3">
-        {CHAMBER_CARDS.map((c) => {
+        {CHAMBER_CARDS.filter((c) => isChamberVisible(c.id, db.settings.modules)).map((c) => {
           const Icon = c.icon;
           return (
             <button
